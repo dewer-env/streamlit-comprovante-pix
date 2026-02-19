@@ -1,0 +1,232 @@
+import streamlit as st
+import os
+from datetime import datetime
+import random
+import csv
+import pandas as pd
+from auth.user import get_usuario
+
+st.set_page_config(page_title="Upload de Comprovante")
+
+# --- USUÁRIO SIMULADO ---
+
+usuario = get_usuario()
+
+# =========================
+# 🔁 ESTADO DA PÁGINA
+# =========================
+if "envio_concluido" not in st.session_state:
+    st.session_state.envio_concluido = False
+
+if "mensagem_status" not in st.session_state:
+    st.session_state.mensagem_status = ""
+
+if "dados_enviados" not in st.session_state:
+    st.session_state.dados_enviados = {}
+
+# =========================
+# ⬅️ VOLTAR PARA HOME
+# =========================
+if st.button("⬅️ Voltar para Home"):
+    st.switch_page("Home.py")
+
+st.title("📤 Enviar Comprovante PIX")
+
+st.markdown("---")
+
+# =========================
+# ✅ TELA DE SUCESSO
+# =========================
+if st.session_state.envio_concluido:
+    st.success(st.session_state.mensagem_status)
+
+    st.subheader("📄 Resumo do envio")
+
+    dados = st.session_state.dados_enviados
+
+    st.markdown(    
+        f"""
+        <div style="
+            border: 1px solid #d0d0d0;
+            border-radius: 8px;
+            padding: 16px;
+            background-color: #f9f9f9;
+            color: #000;
+            margin-bottom: 24px;
+        ">
+            <p><strong>👤 Pagador:</strong> {dados.get("pagador")}</p>
+            <p><strong>💰 Valor:</strong> R$ {dados.get("valor"):.2f}</p>
+            <p><strong>📅 Data do pagamento:</strong> {dados.get("data_pagamento")}</p>
+            <p><strong>🏷️ Pré-venda:</strong> {dados.get("pre_venda") or "Não informado"}</p>
+            <p><strong>🔐 EndToEndId:</strong> {dados.get("endToEndId") or "—"}</p>
+            <p><strong>🔑 Token:</strong> {dados.get("token") or "—"}</p>
+            
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        if st.button("➕ Enviar novo comprovante", use_container_width=True):
+            st.session_state.envio_concluido = False
+            st.session_state.mensagem_status = ""
+            st.session_state.dados_enviados = {}
+            st.rerun()
+
+    with col2:
+        if st.button("🏠 Voltar para Home", use_container_width=True):
+            st.switch_page("Home.py")
+
+# =========================
+# 📝 FORMULÁRIO (somente se NÃO enviado)
+# =========================
+else:
+    st.write("Faça o upload do comprovante e preencha as informações abaixo.")
+
+    arquivo = st.file_uploader(
+        "Comprovante PIX (imagem ou PDF)",
+        type=["png", "jpg", "jpeg", "pdf"]
+    )
+
+    if arquivo:
+        st.subheader("📎 Pré-visualização")
+
+        if arquivo.type.startswith("image"):
+            st.image(arquivo, width=250)
+        else:
+            st.info("📄 Arquivo PDF carregado.")
+
+    st.markdown("---")
+
+    with st.form("form_comprovante"):
+        st.subheader("📝 Informações do Comprovante")
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+            valor = st.number_input("Valor do PIX (R$)", min_value=0.0, format="%.2f")
+            data_pagamento = st.date_input("Data do pagamento")
+
+        with col2:
+            pagador = st.text_input("Nome do pagador")
+            pre_venda = st.text_input("Código da pré-venda")
+
+        end_to_end = st.text_input("EndToEndId")
+
+        submitted = st.form_submit_button("✅ Enviar para validação")
+
+    # =========================
+    # 💾 PROCESSAMENTO
+    # =========================
+    if submitted:
+        if not arquivo:
+            st.error("❌ É necessário anexar o comprovante.")
+            st.stop()
+            
+            st.session_state.processado = True  # 🔒 trava
+        
+        # 📅 data_pagamento → YYYYMMDD
+        data_str = data_pagamento.strftime("%Y%m%d")
+
+        # 🔢 6 dígitos aleatórios
+        random_digits = random.randint(100000, 999999)
+
+        # 💰 valor formatado (seguro para nome)
+        valor_str = f"{valor:.2f}".replace(".", "_")
+
+        # 📎 extensão
+        ext = os.path.splitext(arquivo.name)[1]
+
+        # 🧾 nome final do arquivo
+        nome_arquivo = f"{data_str}_{random_digits}_{valor_str}{ext}"
+        caminho = os.path.join("data", "blob_storage_upload", nome_arquivo)
+
+        # 🔑 token só números
+        token = "".join(filter(str.isdigit, nome_arquivo))
+
+        # 💾 salva arquivo
+        with open(caminho, "wb") as f:
+            f.write(arquivo.getbuffer())
+
+        # 🕒 timestamp envio
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+        # ESCRITA DO DATAFRAME
+
+        novo_registro = {
+            "token": token,
+            "vendedor": usuario["nome"],
+            "email_vendedor": usuario["email"],
+            "pagador": pagador,
+            "valor": valor,
+            "data_pagamento": str(data_pagamento),
+            "pre_venda": pre_venda,
+            "endToEndId": end_to_end,
+            "status": "PENDENTE",
+            "observacoes_tesouraria": "",
+            "usurio_tesouraria": "",
+            "data_ultima_atualizacao": "",
+            "data_envio": timestamp
+        }
+
+        csv_path = os.path.join("data", "databricks_registers", "comprovantes.csv")
+
+        arquivo_existe = os.path.exists(csv_path)
+
+        COLUMNS = [
+            "token",
+            "vendedor",
+            "email_vendedor",
+            "pagador",
+            "valor",
+            "data_pagamento",
+            "endToEndId",
+            "observacoes",
+            "status",
+            "observacoes_tesouraria",
+            "usuario_tesouraria",
+            "data_ultima_atualizacao",
+            "data_envio",
+        ]
+
+        # ✅ escrita segura no CSV
+        df_novo = pd.DataFrame([[ 
+            token,
+            usuario["nome"],
+            usuario["email"],
+            pagador,
+            valor,
+            str(data_pagamento),
+            end_to_end,
+            pre_venda,
+            "PENDENTE",
+            "",
+            "",
+            "",
+            timestamp
+        ]], columns=COLUMNS)
+
+        df_novo.to_csv(
+        csv_path,
+        mode="a",
+        header=not arquivo_existe or os.path.getsize(csv_path) == 0,
+        index=False,
+        encoding="utf-8",
+        lineterminator="\n",
+        )
+
+        # Estado final
+        st.session_state.envio_concluido = True
+        st.session_state.mensagem_status = "✅ Comprovante enviado com sucesso!"
+        st.session_state.dados_enviados = {
+            "token": token,
+            "valor": valor,
+            "data_pagamento": str(data_pagamento),
+            "pagador": pagador,
+            "pre_venda": pre_venda,
+            "endToEndId": end_to_end
+        }
+
+        st.rerun()
